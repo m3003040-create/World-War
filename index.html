@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TerraPixel: Global Domination</title>
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background-color: #0a192f; font-family: 'Segoe UI', Tahoma, sans-serif; user-select: none; color: white; }
+        
+        /* Меню */
+        #main-menu { position: absolute; inset: 0; background: linear-gradient(135deg, #0a192f 0%, #112240 100%); display: flex; flex-direction: column; justify-content: center; align-items: center; z-index: 2000; }
+        .menu-title { font-size: 4rem; margin-bottom: 10px; text-shadow: 0 0 20px rgba(100,255,218,0.5); color: #64ffda; }
+        .menu-subtitle { font-size: 1.2rem; margin-bottom: 40px; color: #8892b0; }
+        .menu-btn { background: transparent; border: 2px solid #64ffda; color: #64ffda; padding: 15px 40px; font-size: 1.5rem; border-radius: 8px; cursor: pointer; transition: 0.3s; margin: 10px; width: 300px; }
+        .menu-btn:hover { background: rgba(100,255,218,0.1); box-shadow: 0 0 15px rgba(100,255,218,0.3); }
+        
+        /* Игра */
+        #game-view { position: relative; width: 100vw; height: 100vh; display: none; }
+        canvas { position: absolute; inset: 0; image-rendering: auto; }
+        #animationCanvas { pointer-events: none; z-index: 5; }
+        #mapCanvas { z-index: 1; }
+        
+        /* Флаги */
+        #flagsContainer { position: absolute; inset: 0; pointer-events: none; z-index: 10; }
+        .flag { position: absolute; width: 24px; height: 16px; cursor: pointer; border: 1px solid rgba(255,255,255,0.5); border-radius: 2px; box-shadow: 0 2px 5px rgba(0,0,0,0.8); pointer-events: auto; transition: transform 0.1s; }
+        .flag:hover { transform: scale(1.5); z-index: 100; border-color: #ff3366; }
+
+        /* Панель управления */
+        #dataPanel { position: absolute; top: 20px; right: 20px; width: 320px; background: rgba(10, 25, 47, 0.95); padding: 25px; border-radius: 12px; box-shadow: 0 10px 40px rgba(0,0,0,0.8); display: none; flex-direction: column; gap: 15px; border: 1px solid #233554; z-index: 100; backdrop-filter: blur(10px); }
+        #dataPanel h2 { margin: 0; font-size: 1.5rem; display: flex; align-items: center; gap: 10px; color: #ccd6f6; border-bottom: 1px solid #233554; padding-bottom: 10px; }
+        .stat-row { display: flex; justify-content: space-between; margin: 10px 0; font-size: 1.1rem; color: #8892b0; }
+        .stat-val { font-weight: bold; color: #64ffda; }
+        
+        .action-btn { background: #ff3366; color: white; border: none; padding: 12px; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 1.1rem; transition: 0.2s; text-transform: uppercase; }
+        .action-btn:hover { background: #ff1a53; transform: scale(1.02); }
+        .action-btn:disabled { background: #555; cursor: not-allowed; transform: none; }
+
+        /* Уведомления */
+        #notification { position: absolute; top: 20px; left: 50%; transform: translateX(-50%); background: rgba(100, 255, 218, 0.2); border: 1px solid #64ffda; color: #64ffda; padding: 10px 20px; border-radius: 20px; font-weight: bold; display: none; z-index: 1000; pointer-events: none; }
+        #loading-screen { position: absolute; inset: 0; background: #0a192f; display: flex; flex-direction: column; justify-content: center; align-items: center; z-index: 3000; display: none; font-size: 1.5rem; color: #64ffda; }
+    </style>
+</head>
+<body>
+
+<div id="main-menu">
+    <div class="menu-title">TerraPixel</div>
+    <div class="menu-subtitle">Global Conflict & Domination Simulator</div>
+    <button class="menu-btn" onclick="startGame(true)">Новая Игра</button>
+    <button class="menu-btn" onclick="startGame(false)" id="continueBtn" style="display:none;">Продолжить</button>
+</div>
+
+<div id="loading-screen">Сборка земного шара...</div>
+
+<div id="game-view">
+    <canvas id="mapCanvas"></canvas>
+    <canvas id="animationCanvas"></canvas>
+    <div id="flagsContainer"></div>
+    <div id="notification"></div>
+</div>
+
+<div id="dataPanel">
+    <h2><img id="panelFlag" style="width: 30px; border: 1px solid #fff;"> <span id="panelName">Country</span></h2>
+    <div>
+        <div class="stat-row">Экономика: <span class="stat-val" id="statEcon">A</span></div>
+        <div class="stat-row">Армия: <span class="stat-val" id="statMil">High</span></div>
+        <div class="stat-row">Технологии: <span class="stat-val" id="statTech">Modern</span></div>
+        <div class="stat-row">Стабильность: <span class="stat-val" id="statCond">100%</span></div>
+    </div>
+    <button class="action-btn" id="warBtn" onclick="prepareWar()">Объявить Войну</button>
+</div>
+
+<script>
+    // === НАСТРОЙКИ И СОСТОЯНИЕ ===
+    const mapCanvas = document.getElementById('mapCanvas');
+    const mapCtx = mapCanvas.getContext('2d', { alpha: false });
+    const animCanvas = document.getElementById('animationCanvas');
+    const animCtx = animCanvas.getContext('2d');
+    
+    const WORLD_WIDTH = 4096, WORLD_HEIGHT = 2048;
+    const GEOJSON_URL = 'https://raw.githubusercontent.com/johan/world.geo.json/master/countries.geo.json';
+    const FLAG_CDN = 'https://flagpedia.net/data/flags/w580/';
+
+    let state = {
+        camX: 0, camY: 0, scale: 0.4,
+        isDragging: false, lastX: 0, lastY: 0,
+        countries: {}, capitals: {}, paths: {}, 
+        wars: [], particles: [],
+        selectedId: null, attackerId: null, warMode: false,
+        lastTime: performance.now()
+    };
+
+    // Проверка наличия сохранения
+    if (localStorage.getItem('terrapixel_save')) {
+        document.getElementById('continueBtn').style.display = 'block';
+    }
+
+    // === ИНИЦИАЛИЗАЦИЯ ===
+    async function startGame(isNew) {
+        document.getElementById('main-menu').style.display = 'none';
+        document.getElementById('loading-screen').style.display = 'flex';
+        resize();
+        window.addEventListener('resize', resize);
+        
+        try {
+            const res = await fetch(GEOJSON_URL);
+            const geoData = await res.json();
+            
+            buildWorld(geoData);
+            if (!isNew) loadGame(); // Восстанавливаем цвета и владельцев
+            
+            // Кэшируем геометрию стран в Path2D для сверхбыстрой отрисовки
+            cacheGeometry(geoData);
+            
+            document.getElementById('loading-screen').style.display = 'none';
+            document.getElementById('game-view').style.display = 'block';
+            
+            // Центрируем камеру
+            state.scale = window.innerWidth / WORLD_WIDTH;
+            state.camY = (window.innerHeight - WORLD_HEIGHT * state.scale) / 2;
+            
+            setupInput();
+            requestAnimationFrame(gameLoop);
+            setInterval(saveGame, 5000); // Автосохранение каждые 5 сек
+        } catch (e) {
+            alert("Ошибка загрузки карты. Проверьте интернет.");
+        }
+    }
+
+    // === ЛОГИКА ГЕНЕРАЦИИ ===
+    function buildWorld(geoData) {
+        geoData.features.forEach(f => {
+            const id = f.id;
+            // Случайный цвет страны
+            const r = Math.floor(Math.random() * 150 + 50);
+            const g = Math.floor(Math.random() * 150 + 50);
+            const b = Math.floor(Math.random() * 150 + 50);
+            
+            state.countries[id] = {
+                id: id, name: f.properties.name, code: id.toLowerCase(),
+                originalColor: {r, g, b}, currentColor: {r, g, b},
+                owner: id,
+                stats: {
+                    econ: ['S', 'A+', 'A', 'B', 'C', 'D'][Math.floor(Math.random()*6)],
+                    mil: ['Overwhelming', 'High', 'Medium', 'Low', 'Militia'][Math.floor(Math.random()*5)],
+                    tech: ['Futuristic', 'Modern', 'Cold War', 'WW2'][Math.floor(Math.random()*4)],
+                    cond: 100 // Здоровье/Стабильность
+                }
+            };
+
+            // Вычисляем центр (столицу) для флага и войн
+            let pts = f.geometry.type === 'MultiPolygon' ? f.geometry.coordinates[0][0] : f.geometry.coordinates[0];
+            let sx = 0, sy = 0;
+            pts.forEach(p => { sx += p[0]; sy += p[1]; });
+            state.capitals[id] = { 
+                lon: sx / pts.length, 
+                lat: sy / pts.length 
+            };
+        });
+    }
+
+    function cacheGeometry(geoData) {
+        geoData.features.forEach(f => {
+            const path = new Path2D();
+            const drawPoly = (points) => {
+                points.forEach((p, i) => {
+                    const x = (p[0] + 180) * (WORLD_WIDTH / 360);
+                    const y = (90 - p[1]) * (WORLD_HEIGHT / 180);
+                    if (i === 0) path.moveTo(x, y);
+                    else path.lineTo(x, y);
+                });
+                path.closePath();
+            };
+            if (f.geometry.type === 'Polygon') f.geometry.coordinates.forEach(drawPoly);
+            else if (f.geometry.type === 'MultiPolygon') f.geometry.coordinates.forEach(poly => poly.forEach(drawPoly));
+            state.paths[f.id] = path;
+        });
+    }
+
+    // === ИГРОВОЙ ЦИКЛ И ОТРИСОВКА ===
+    function gameLoop(time) {
+        const dt = (time - state.lastTime) / 1000;
+        state.lastTime = time;
+
+        updateWars(dt);
+        drawMap();
+        drawAnimations(dt);
+        updateFlags();
+        
+        requestAnimationFrame(gameLoop);
+    }
+
+    function drawMap() {
+        mapCtx.fillStyle = '#0a192f'; // Океан
+        mapCtx.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
+        
+        mapCtx.save();
+        mapCtx.translate(state.camX, state.camY);
+        mapCtx.scale(state.scale, state.scale);
+        mapCtx.lineWidth = 1 / state.scale; // Тонкие границы при любом зуме
+        mapCtx.strokeStyle = '#233554';
+
+        for (const id in state.countries) {
+            const c = state.countries[id];
+            // Плавно меняем цвет к цвету захватчика в зависимости от condition
+            mapCtx.fillStyle = `rgb(${c.currentColor.r}, ${c.currentColor.g}, ${c.currentColor.b})`;
+            mapCtx.fill(state.paths[id]);
+            mapCtx.stroke(state.paths[id]);
+        }
+        mapCtx.restore();
+    }
+
+    function updateFlags() {
+        const container = document.getElementById('flagsContainer');
+        container.innerHTML = ''; // Для простоты перерисовываем
+        
+        for (const id in state.capitals) {
+            const c = state.countries[id];
+            if (c.owner !== id) continue; // Захваченная страна теряет флаг
+
+            const cap = state.capitals[id];
+            const px = (cap.lon + 180) * (WORLD_WIDTH / 360) * state.scale + state.camX;
+            const py = (90 - cap.lat) * (WORLD_HEIGHT / 180) * state.scale + state.camY;
+
+            if (px > 0 && px < window.innerWidth && py > 0 && py < window.innerHeight) {
+                const img = document.createElement('img');
+                img.className = 'flag';
+                img.src = `${FLAG_CDN}${c.code}.png`;
+                img.style.left = `${px - 12}px`;
+                img.style.top = `${py - 8}px`;
+                img.onclick = (e) => { e.stopPropagation(); selectCountry(id); };
+                container.appendChild(img);
+            }
+        }
+    }
+
+    // === ЛОГИКА ВОЙНЫ И АНИМАЦИИ ===
+    function prepareWar() {
+        state.attackerId = state.selectedId;
+        state.warMode = true;
+        document.getElementById('warBtn').innerText = "ВЫБЕРИТЕ ЦЕЛЬ НА КАРТЕ...";
+        document.getElementById('warBtn').disabled = true;
+        showNotice("Режим Войны: Кликните на флаг страны, которую хотите атаковать.");
+    }
+
+    function selectCountry(id) {
+        if (state.warMode && state.attackerId && id !== state.attackerId) {
+            // Объявление войны!
+            state.wars.push({ attacker: state.attackerId, target: id, active: true });
+            state.warMode = false;
+            showNotice(`ВОЙНА: ${state.countries[state.attackerId].name} атакует ${state.countries[id].name}!`);
+            document.getElementById('dataPanel').style.display = 'none';
+        } else {
+            // Обычный просмотр
+            state.warMode = false;
+            state.selectedId = id;
+            const c = state.countries[id];
+            document.getElementById('panelName').innerText = c.name;
+            document.getElementById('panelFlag').src = `${FLAG_CDN}${c.code}.png`;
+            document.getElementById('statEcon').innerText = c.stats.econ;
+            document.getElementById('statMil').innerText = c.stats.mil;
+            document.getElementById('statTech').innerText = c.stats.tech;
+            document.getElementById('statCond').innerText = `${Math.max(0, Math.floor(c.stats.cond))}%`;
+            
+            const btn = document.getElementById('warBtn');
+            btn.innerText = "Объявить Войну";
+            btn.disabled = c.owner !== id; // Нельзя атаковать от имени захваченных
+            document.getElementById('dataPanel').style.display = 'flex';
+        }
+    }
+
+    function updateWars(dt) {
+        state.wars.forEach((war, index) => {
+            if (!war.active) return;
+            
+            const target = state.countries[war.target];
+            const attacker = state.countries[war.attacker];
+            
+            // Урон здоровью страны
+            target.stats.cond -= 5 * dt; // -5% в секунду
+            
+            // Плавное перетекание цвета (RGB интерполяция)
+            const ratio = target.stats.cond / 100;
+            target.currentColor.r = Math.floor(target.originalColor.r * ratio + attacker.originalColor.r * (1 - ratio));
+            target.currentColor.g = Math.floor(target.originalColor.g * ratio + attacker.originalColor.g * (1 - ratio));
+            target.currentColor.b = Math.floor(target.originalColor.b * ratio + attacker.originalColor.b * (1 - ratio));
+
+            // Захват завершен
+            if (target.stats.cond <= 0) {
+                target.stats.cond = 0;
+                target.owner = attacker.id;
+                target.originalColor = {...attacker.originalColor}; // Навсегда меняет цвет
+                target.currentColor = {...attacker.originalColor};
+                war.active = false;
+                showNotice(`${attacker.name} полностью захватила ${target.name}!`);
+                state.wars.splice(index, 1);
+            }
+
+            // Генерация кораблей/самолетов для анимации (каждые 0.2 сек)
+            if (Math.random() < 0.2) {
+                const start = state.capitals[war.attacker];
+                const end = state.capitals[war.target];
+                state.particles.push({
+                    sx: start.lon, sy: start.lat, ex: end.lon, ey: end.lat,
+                    progress: 0, speed: 0.5 + Math.random() * 0.5,
+                    type: 'ship'
+                });
+            }
+        });
+        
+        // Обновление открытой панели, если идет война
+        if (state.selectedId && document.getElementById('dataPanel').style.display === 'flex') {
+             document.getElementById('statCond').innerText = `${Math.max(0, Math.floor(state.countries[state.selectedId].stats.cond))}%`;
+        }
+    }
+
+    function drawAnimations(dt) {
+        animCtx.clearRect(0, 0, animCanvas.width, animCanvas.height);
+        animCtx.save();
+        animCtx.translate(state.camX, state.camY);
+        animCtx.scale(state.scale, state.scale);
+
+        for (let i = state.particles.length - 1; i >= 0; i--) {
+            let p = state.particles[i];
+            p.progress += p.speed * dt;
+
+            const curLon = p.sx + (p.ex - p.sx) * p.progress;
+            const curLat = p.sy + (p.ey - p.sy) * p.progress;
+            
+            const px = (curLon + 180) * (WORLD_WIDTH / 360);
+            const py = (90 - curLat) * (WORLD_HEIGHT / 180);
+
+            if (p.progress >= 1) {
+                // Взрыв (Бомба)
+                animCtx.beginPath();
+                animCtx.arc(px, py, 15, 0, Math.PI*2);
+                animCtx.fillStyle = 'rgba(255, 50, 50, 0.7)';
+                animCtx.fill();
+                state.particles.splice(i, 1);
+            } else {
+                // Корабль/Ракета
+                animCtx.beginPath();
+                animCtx.arc(px, py, 2, 0, Math.PI*2);
+                animCtx.fillStyle = '#ff3366';
+                animCtx.fill();
+                
+                // След
+                animCtx.beginPath();
+                animCtx.moveTo((p.sx+180)*(WORLD_WIDTH/360), (90-p.sy)*(WORLD_HEIGHT/180));
+                animCtx.lineTo(px, py);
+                animCtx.strokeStyle = 'rgba(255, 51, 102, 0.2)';
+                animCtx.lineWidth = 1;
+                animCtx.stroke();
+            }
+        }
+        animCtx.restore();
+    }
+
+    // === УПРАВЛЕНИЕ ===
+    function setupInput() {
+        mapCanvas.addEventListener('wheel', e => {
+            const factor = e.deltaY > 0 ? 0.9 : 1.1;
+            const mx = (e.clientX - state.camX) / state.scale;
+            const my = (e.clientY - state.camY) / state.scale;
+            state.scale = Math.min(Math.max(state.scale * factor, 0.1), 20);
+            state.camX = e.clientX - mx * state.scale;
+            state.camY = e.clientY - my * state.scale;
+        });
+
+        mapCanvas.addEventListener('mousedown', e => {
+            state.isDragging = true;
+            state.lastX = e.clientX; state.lastY = e.clientY;
+        });
+
+        window.addEventListener('mousemove', e => {
+            if (state.isDragging) {
+                state.camX += e.clientX - state.lastX;
+                state.camY += e.clientY - state.lastY;
+                state.lastX = e.clientX; state.lastY = e.clientY;
+            }
+        });
+
+        window.addEventListener('mouseup', () => state.isDragging = false);
+        
+        // Закрыть панель при клике в океан
+        mapCanvas.addEventListener('click', () => {
+            if(!state.isDragging && !state.warMode) document.getElementById('dataPanel').style.display = 'none';
+        });
+    }
+
+    // === УТИЛИТЫ И СОХРАНЕНИЕ ===
+    function resize() {
+        mapCanvas.width = animCanvas.width = window.innerWidth;
+        mapCanvas.height = animCanvas.height = window.innerHeight;
+    }
+
+    function showNotice(text) {
+        const n = document.getElementById('notification');
+        n.innerText = text; n.style.display = 'block';
+        setTimeout(() => n.style.display = 'none', 4000);
+    }
+
+    function saveGame() {
+        const saveData = {};
+        for (let id in state.countries) {
+            saveData[id] = {
+                owner: state.countries[id].owner,
+                cond: state.countries[id].stats.cond,
+                originalColor: state.countries[id].originalColor,
+                currentColor: state.countries[id].currentColor
+            };
+        }
+        localStorage.setItem('terrapixel_save', JSON.stringify({countries: saveData}));
+    }
+
+    function loadGame() {
+        const save = JSON.parse(localStorage.getItem('terrapixel_save'));
+        if (save && save.countries) {
+            for (let id in save.countries) {
+                if (state.countries[id]) {
+                    state.countries[id].owner = save.countries[id].owner;
+                    state.countries[id].stats.cond = save.countries[id].cond;
+                    state.countries[id].originalColor = save.countries[id].originalColor;
+                    state.countries[id].currentColor = save.countries[id].currentColor;
+                }
+            }
+        }
+    }
+</script>
+</body>
+</html>
